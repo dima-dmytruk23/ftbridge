@@ -1,0 +1,233 @@
+"""
+Trade ledger in freqtrade terms, fed by order submissions, fills and funding payments.
+
+One "trade" = one open-to-flat cycle of a position in one pair, exactly like a freqtrade Trade with
+its list of orders.  Trade ids are autoincrement integers that survive restarts and are never reused
+(API clients key everything on trade_id).  No engine imports here.
+"""
+from __future__ import annotations
+
+import sqlite3
+import threading
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS trades (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  instrument TEXT NOT NULL, pair TEXT NOT NULL, strategy TEXT NOT NULL,
+  is_open INTEGER NOT NULL DEFAULT 1, is_short INTEGER NOT NULL DEFAULT 0,
+  enter_tag TEXT, exit_reason TEXT,
+  open_ts INTEGER, open_fill_ts INTEGER, close_ts INTEGER,
+  open_rate REAL DEFAULT 0, open_rate_requested REAL, close_rate REAL, close_rate_requested REAL,
+  amount REAL DEFAULT 0, amount_requested REAL DEFAULT 0,
+  stake_amount REAL DEFAULT 0, max_stake_amount REAL DEFAULT 0,
+  entry_cost REAL DEFAULT 0, exit_cost REAL DEFAULT 0, exit_amount REAL DEFAULT 0,
+  fee_rate REAL DEFAULT 0, fee_open_cost REAL DEFAULT 0, fee_close_cost REAL DEFAULT 0,
+  funding_fees REAL DEFAULT 0, leverage REAL DEFAULT 1,
+  min_rate REAL, max_rate REAL,
+  close_profit REAL, close_profit_abs REAL,
+  n_entries INTEGER DEFAULT 0, n_exits INTEGER DEFAULT 0,
+  amount_precision REAL, price_precision REAL
+);
+CREATE TABLE IF NOT EXISTS orders (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  trade_id INTEGER NOT NULL, order_id TEXT NOT NULL UNIQUE,
+  side TEXT NOT NULL, is_entry INTEGER NOT NULL, order_type TEXT NOT NULL, tag TEXT,
+  status TEXT NOT NULL DEFAULT 'open',
+  amount REAL NOT NULL, price REAL, filled REAL DEFAULT 0, average REAL, cost REAL DEFAULT 0,
+  fee_cost REAL DEFAULT 0, ts INTEGER, filled_ts INTEGER
+);
+CREATE INDEX IF NOT EXISTS orders_trade ON orders(trade_id);
+CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT);
+"""
+
+
+class TradeLedger:
+    def __init__(self, path: str = ":memory:") -> None:
+        self._db = sqlite3.connect(path, check_same_thread=False)
+        self._db.row_factory = sqlite3.Row
+        self._lock = threading.RLock()
+        with self._lock:
+            self._db.executescript(SCHEMA)
+            self._db.commit()
+
+    # ------------------------------------------------------------- key/value
+    def get(self, key: str, default: str | None = None) -> str | None:
+        with self._lock:
+            row = self._db.execute("SELECT value FROM kv WHERE key=?", (key,)).fetchone()
+        return row["value"] if row else default
+
+    def set(self, key: str, value: object) -> None:
+        with self._lock:
+            self._db.execute("INSERT INTO kv(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                             (key, str(value)))
+            self._db.commit()
+
+    def setdefault(self, key: str, value: object) -> str:
+        cur = self.get(key)
+        if cur is None:
+            self.set(key, value)
+            return str(value)
+        return cur
+
+    # ---------------------------------------------------------------- writes
+    def order_submitted(self, *, instrument: str, pair: str, strategy: str, order_id: str, side: str,
+                        amount: float, price: float | None, order_type: str, tag: str | None, ts_ms: int,
+                        is_short: bool = False, leverage: float = 1.0, fee_rate: float = 0.0,
+                        amount_precision: float | None = None, price_precision: float | None = None) -> int:
+        """Register a submitted order; opens a new trade when the pair has none. Returns the trade id."""
+        with self._lock:
+            trade = self._db.execute("SELECT * FROM trades WHERE instrument=? AND is_open=1", (instrument,)).fetchone()
+            entry_side = "sell" if (trade["is_short"] if trade else is_short) else "buy"
+            is_entry = side == entry_side
+            if trade is None:
+                cur = self._db.execute(
+                    "INSERT INTO trades(instrument,pair,strategy,is_short,enter_tag,open_ts,open_rate_requested,"
+                    "amount_requested,leverage,fee_rate,amount_precision,price_precision) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (instrument, pair, strategy, int(is_short), tag, ts_ms, price, amount, leverage, fee_rate,
+                     amount_precision, price_precision))
+                trade_id = cur.lastrowid
+                is_entry = True
+            else:
+                trade_id = trade["id"]
+                if not is_entry:
+                    self._db.execute("UPDATE trades SET exit_reason=?, close_rate_requested=? WHERE id=?",
+                                     (tag, price, trade_id))
+            self._db.execute(
+                "INSERT INTO orders(trade_id,order_id,side,is_entry,order_type,tag,amount,price,ts) VALUES(?,?,?,?,?,?,?,?,?)",
+                (trade_id, order_id, side, int(is_entry), order_type, tag, amount, price, ts_ms))
+            self._db.commit()
+            return int(trade_id)
+
+    def order_filled(self, *, order_id: str, qty: float, price: float, fee_cost: float, ts_ms: int) -> int | None:
+        """Apply a (partial) fill. Returns the trade id, or None for an order the ledger does not know."""
+        with self._lock:
+            o = self._db.execute("SELECT * FROM orders WHERE order_id=?", (order_id,)).fetchone()
+            if o is None:
+                return None
+            filled = o["filled"] + qty
+            cost = o["cost"] + qty * price
+            status = "closed" if filled >= o["amount"] - 1e-12 else "open"
+            self._db.execute("UPDATE orders SET filled=?, cost=?, average=?, fee_cost=fee_cost+?, status=?, filled_ts=? WHERE id=?",
+                             (filled, cost, cost / filled, fee_cost, status, ts_ms, o["id"]))
+            t = self._db.execute("SELECT * FROM trades WHERE id=?", (o["trade_id"],)).fetchone()
+            lev = t["leverage"] or 1.0
+            if o["is_entry"]:
+                entry_cost = t["entry_cost"] + qty * price
+                amount = t["amount"] + qty
+                entered = (t["amount"] + t["exit_amount"]) + qty          # everything ever bought
+                open_rate = entry_cost / entered
+                stake = t["stake_amount"] + qty * price / lev
+                self._db.execute(
+                    "UPDATE trades SET entry_cost=?, amount=?, open_rate=?, stake_amount=?, max_stake_amount=?,"
+                    " fee_open_cost=fee_open_cost+?, open_fill_ts=COALESCE(open_fill_ts,?),"
+                    " n_entries=n_entries+?, min_rate=MIN(COALESCE(min_rate,?),?), max_rate=MAX(COALESCE(max_rate,?),?) WHERE id=?",
+                    (entry_cost, amount, open_rate, stake, max(t["max_stake_amount"], stake), fee_cost, ts_ms,
+                     1 if status == "closed" else 0, price, price, price, price, t["id"]))
+            else:
+                amount = t["amount"] - qty
+                exit_cost = t["exit_cost"] + qty * price
+                exit_amount = t["exit_amount"] + qty
+                self._db.execute(
+                    "UPDATE trades SET exit_cost=?, exit_amount=?, amount=?, fee_close_cost=fee_close_cost+?,"
+                    " n_exits=n_exits+?, min_rate=MIN(COALESCE(min_rate,?),?), max_rate=MAX(COALESCE(max_rate,?),?) WHERE id=?",
+                    (exit_cost, exit_amount, amount, fee_cost, 1 if status == "closed" else 0, price, price, price, price, t["id"]))
+                if amount > 1e-12:
+                    self._db.execute("UPDATE trades SET stake_amount=? WHERE id=?",
+                                     (amount * (t["open_rate"] or 0.0) / lev, t["id"]))
+                if amount <= 1e-12:
+                    t2 = self._db.execute("SELECT * FROM trades WHERE id=?", (t["id"],)).fetchone()
+                    profit_abs, ratio = self._profit(t2, t2["exit_cost"], t2["fee_close_cost"])
+                    self._db.execute(
+                        "UPDATE trades SET is_open=0, amount=?, close_ts=?, close_rate=?, close_profit_abs=?, close_profit=?,"
+                        " stake_amount=? WHERE id=?",
+                        (exit_amount, ts_ms, exit_cost / exit_amount, profit_abs, ratio, t2["entry_cost"] / lev, t["id"]))
+            self._db.commit()
+            return int(t["id"])
+
+    def order_canceled(self, order_id: str, status: str = "canceled") -> None:
+        with self._lock:
+            o = self._db.execute("SELECT * FROM orders WHERE order_id=?", (order_id,)).fetchone()
+            if o is None or o["status"] != "open":
+                return
+            self._db.execute("UPDATE orders SET status=? WHERE id=?", (status, o["id"]))
+            # an entry order that never filled leaves an empty trade behind: drop it, as freqtrade does
+            t = self._db.execute("SELECT * FROM trades WHERE id=?", (o["trade_id"],)).fetchone()
+            if t["is_open"] and t["amount"] <= 1e-12 and t["exit_amount"] <= 1e-12:
+                live = self._db.execute("SELECT COUNT(*) c FROM orders WHERE trade_id=? AND status='open'", (t["id"],)).fetchone()["c"]
+                if live == 0:
+                    self._db.execute("DELETE FROM orders WHERE trade_id=?", (t["id"],))
+                    self._db.execute("DELETE FROM trades WHERE id=?", (t["id"],))
+            self._db.commit()
+
+    def delete_trade(self, trade_id: int) -> None:
+        with self._lock:
+            self._db.execute("DELETE FROM orders WHERE trade_id=?", (trade_id,))
+            self._db.execute("DELETE FROM trades WHERE id=?", (trade_id,))
+            self._db.commit()
+
+    def funding(self, instrument: str, amount: float) -> None:
+        """Funding cash flow in quote currency (negative = paid) booked on the pair's open trade."""
+        with self._lock:
+            self._db.execute("UPDATE trades SET funding_fees=funding_fees+? WHERE instrument=? AND is_open=1", (amount, instrument))
+            self._db.commit()
+
+    def set_funding(self, instrument: str, total: float) -> None:
+        """Funding of the pair's open trade as a running total (the engine keeps it on the position)."""
+        with self._lock:
+            self._db.execute("UPDATE trades SET funding_fees=? WHERE instrument=? AND is_open=1", (total, instrument))
+            self._db.commit()
+
+    def mark(self, instrument: str, price: float) -> None:
+        with self._lock:
+            self._db.execute(
+                "UPDATE trades SET min_rate=MIN(COALESCE(min_rate,?),?), max_rate=MAX(COALESCE(max_rate,?),?)"
+                " WHERE instrument=? AND is_open=1", (price, price, price, price, instrument))
+            self._db.commit()
+
+    # ----------------------------------------------------------------- reads
+    @staticmethod
+    def _profit(t, exit_cost: float, fee_close: float) -> tuple[float, float]:
+        """freqtrade futures formulas: profit after both fees and funding, ratio on the open trade value."""
+        lev = t["leverage"] or 1.0
+        if t["is_short"]:
+            open_value = t["entry_cost"] - t["fee_open_cost"]
+            close_value = exit_cost + fee_close - t["funding_fees"]
+            profit = open_value - close_value
+            ratio = (1 - close_value / open_value) * lev if close_value else 0.0
+        else:
+            open_value = t["entry_cost"] + t["fee_open_cost"]
+            close_value = exit_cost - fee_close + t["funding_fees"]
+            profit = close_value - open_value
+            ratio = (close_value / open_value - 1) * lev if open_value else 0.0
+        return profit, ratio
+
+    def open_profit(self, t, rate: float) -> tuple[float, float]:
+        """Unrealised profit of an open trade at `rate`, exit fee assumed at the trade's fee rate."""
+        exit_cost = t["exit_cost"] + t["amount"] * rate
+        fee_close = t["fee_close_cost"] + t["amount"] * rate * (t["fee_rate"] or 0.0)
+        return self._profit(t, exit_cost, fee_close)
+
+    def trades(self, is_open: bool | None = None) -> list:
+        q = "SELECT * FROM trades"
+        if is_open is not None:
+            q += f" WHERE is_open={int(is_open)}"
+        with self._lock:
+            return self._db.execute(q + " ORDER BY id").fetchall()
+
+    def trade(self, trade_id: int):
+        with self._lock:
+            return self._db.execute("SELECT * FROM trades WHERE id=?", (trade_id,)).fetchone()
+
+    def open_trade_for(self, instrument: str):
+        with self._lock:
+            return self._db.execute("SELECT * FROM trades WHERE instrument=? AND is_open=1", (instrument,)).fetchone()
+
+    def orders(self, trade_id: int | None = None) -> list:
+        with self._lock:
+            if trade_id is None:
+                return self._db.execute("SELECT * FROM orders ORDER BY id").fetchall()
+            return self._db.execute("SELECT * FROM orders WHERE trade_id=? ORDER BY id", (trade_id,)).fetchall()
+
+    def open_orders(self, trade_id: int) -> list:
+        with self._lock:
+            return self._db.execute("SELECT * FROM orders WHERE trade_id=? AND status='open' ORDER BY id", (trade_id,)).fetchall()

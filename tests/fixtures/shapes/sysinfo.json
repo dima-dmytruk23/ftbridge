@@ -1,0 +1,19 @@
+{
+ "cpu_avg": "num",
+ "cpu_count": "num",
+ "cpu_load": [
+  {
+   "cpu": "num",
+   "pct": "num"
+  }
+ ],
+ "cpu_load_avg": {
+  "15m": "num",
+  "1m": "num",
+  "5m": "num"
+ },
+ "cpu_pct": [
+  "num"
+ ],
+ "ram_pct": "num"
+}

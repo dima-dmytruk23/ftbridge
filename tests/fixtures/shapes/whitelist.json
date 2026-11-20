@@ -1,0 +1,9 @@
+{
+ "length": "num",
+ "method": [
+  "str"
+ ],
+ "whitelist": [
+  "str"
+ ]
+}

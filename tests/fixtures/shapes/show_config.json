@@ -1,0 +1,66 @@
+{
+ "api_version": "num",
+ "available_capital": "null",
+ "bot_name": "str",
+ "demo_trading": "bool",
+ "dry_run": "bool",
+ "entry_pricing": {
+  "ask_last_balance": "num",
+  "check_depth_of_market": {
+   "bids_to_ask_delta": "num",
+   "enabled": "bool"
+  },
+  "order_book_top": "num",
+  "price_side": "str",
+  "use_order_book": "bool"
+ },
+ "exchange": "str",
+ "exit_pricing": {
+  "order_book_top": "num",
+  "price_side": "str",
+  "use_order_book": "bool"
+ },
+ "force_entry_enable": "bool",
+ "margin_mode": "str",
+ "max_entry_position_adjustment": "num",
+ "max_open_trades": "num",
+ "minimal_roi": {
+  "*": "num"
+ },
+ "order_types": {
+  "emergency_exit": "str",
+  "entry": "str",
+  "exit": "str",
+  "force_entry": "str",
+  "force_exit": "str",
+  "stoploss": "str",
+  "stoploss_on_exchange": "bool"
+ },
+ "position_adjustment_enable": "bool",
+ "runmode": "str",
+ "short_allowed": "bool",
+ "stake_amount": "str",
+ "stake_currency": "str",
+ "stake_currency_decimals": "num",
+ "state": "str",
+ "stoploss": "num",
+ "stoploss_on_exchange": "bool",
+ "strategy": "str",
+ "strategy_version": "null",
+ "timeframe": "str",
+ "timeframe_min": "num",
+ "timeframe_ms": "num",
+ "trading_mode": "str",
+ "trailing_only_offset_is_reached": "bool",
+ "trailing_stop": "bool",
+ "trailing_stop_positive": "null",
+ "trailing_stop_positive_offset": "num",
+ "unfilledtimeout": {
+  "entry": "num",
+  "exit": "num",
+  "exit_timeout_count": "num",
+  "unit": "str"
+ },
+ "use_custom_stoploss": "bool",
+ "version": "str"
+}

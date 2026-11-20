@@ -1,0 +1,10 @@
+[
+ {
+  "count": "num",
+  "pair": "str",
+  "profit": "num",
+  "profit_abs": "num",
+  "profit_pct": "num",
+  "profit_ratio": "num"
+ }
+]

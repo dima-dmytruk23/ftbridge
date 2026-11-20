@@ -1,0 +1,14 @@
+{
+ "data": [
+  {
+   "abs_profit": "num",
+   "date": "str",
+   "fiat_value": "num",
+   "rel_profit": "num",
+   "starting_balance": "num",
+   "trade_count": "num"
+  }
+ ],
+ "fiat_display_currency": "str",
+ "stake_currency": "str"
+}

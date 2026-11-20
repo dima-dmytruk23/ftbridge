@@ -1,0 +1,8 @@
+{
+ "bot_start": "str",
+ "bot_start_ts": "num",
+ "bot_startup": "str",
+ "bot_startup_ts": "num",
+ "last_process": "str",
+ "last_process_ts": "num"
+}

@@ -1,0 +1,12 @@
+{
+ "capture_start_ts": "num",
+ "columns": [
+  "str"
+ ],
+ "data": [
+  [
+   "str"
+  ]
+ ],
+ "length": "num"
+}

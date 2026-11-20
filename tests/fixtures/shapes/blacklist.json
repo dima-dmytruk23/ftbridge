@@ -1,0 +1,11 @@
+{
+ "blacklist": [],
+ "blacklist_expanded": [],
+ "errors": {
+  "*": "null"
+ },
+ "length": "num",
+ "method": [
+  "str"
+ ]
+}

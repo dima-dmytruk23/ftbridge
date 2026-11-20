@@ -1,0 +1,14 @@
+{
+ "durations": {
+  "draws": "null",
+  "losses": "num",
+  "wins": "num"
+ },
+ "exit_reasons": {
+  "*": {
+   "draws": "num",
+   "losses": "num",
+   "wins": "num"
+  }
+ }
+}

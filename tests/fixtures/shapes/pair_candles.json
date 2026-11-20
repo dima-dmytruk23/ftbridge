@@ -1,0 +1,31 @@
+{
+ "all_columns": [
+  "str"
+ ],
+ "annotations": [],
+ "buy_signals": "num",
+ "columns": [
+  "str"
+ ],
+ "data": [
+  [
+   "str"
+  ]
+ ],
+ "data_start": "str",
+ "data_start_ts": "num",
+ "data_stop": "str",
+ "data_stop_ts": "num",
+ "enter_long_signals": "num",
+ "enter_short_signals": "num",
+ "exit_long_signals": "num",
+ "exit_short_signals": "num",
+ "last_analyzed": "str",
+ "last_analyzed_ts": "num",
+ "length": "num",
+ "pair": "str",
+ "sell_signals": "num",
+ "strategy": "str",
+ "timeframe": "str",
+ "timeframe_ms": "num"
+}

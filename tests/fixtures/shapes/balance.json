@@ -1,0 +1,31 @@
+{
+ "currencies": [
+  {
+   "balance": "num",
+   "bot_owned": "num",
+   "currency": "str",
+   "est_stake": "num",
+   "est_stake_bot": "num",
+   "free": "num",
+   "is_bot_managed": "bool",
+   "is_position": "bool",
+   "position": "num",
+   "side": "str",
+   "stake": "str",
+   "used": "num"
+  }
+ ],
+ "note": "str",
+ "stake": "str",
+ "starting_capital": "num",
+ "starting_capital_fiat": "num",
+ "starting_capital_fiat_pct": "num",
+ "starting_capital_fiat_ratio": "num",
+ "starting_capital_pct": "num",
+ "starting_capital_ratio": "num",
+ "symbol": "str",
+ "total": "num",
+ "total_bot": "num",
+ "value": "num",
+ "value_bot": "num"
+}
