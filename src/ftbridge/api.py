@@ -209,7 +209,11 @@ class Shapes:
 # --------------------------------------------------------------- the app
 def create_app(bot, *, username: str, password: str, jwt_secret: str | None = None,
                ws_token: str | None = None, cors_origins: list[str] | None = None,
-               ui_dir: str | None = None) -> FastAPI:
+               ui_dir: str | None = None, read_only: bool = False) -> FastAPI:
+    """The freqtrade API over `bot` (a Bridge). `read_only=True` serves a bot nothing here may steer (one whose engine
+    takes no commands, or one only to be watched): every route that would change the bot, its state, its trades, its
+    blacklist or its locks answers 403 after the login is checked, and show_config offers no manual entry. Signing in,
+    every read, `POST pair_candles` and `POST trades/{id}/reload` (which changes nothing here) still work."""
     jwt_secret = jwt_secret or secrets.token_hex(32)
     shapes = Shapes(bot)
     app = FastAPI(title="freqtrade-compatible API", docs_url=None, redoc_url=None, openapi_url=None)
@@ -238,6 +242,12 @@ def create_app(bot, *, username: str, password: str, jwt_secret: str | None = No
         if _basic_ok(request) or _bearer(request, "access"):
             return
         raise HTTPException(status_code=401, detail="Unauthorized", headers={"WWW-Authenticate": "Basic"})
+
+    def writable() -> None:
+        if read_only:
+            raise HTTPException(status_code=403, detail="This bot is read-only here: its API takes no commands.")
+
+    steer = [Depends(auth), Depends(writable)]      # every route that changes the bot
 
     def _token(kind: str, minutes: int) -> str:
         return _jwt_encode({"identity": {"u": username}, "type": kind, "iat": int(time.time()),
@@ -287,7 +297,7 @@ def create_app(bot, *, username: str, password: str, jwt_secret: str | None = No
             "use_custom_stoploss": False, "timeframe": c.get("timeframe", "4h"),
             "timeframe_ms": tf_min * 60_000, "timeframe_min": tf_min, "exchange": c.get("exchange", "binance"),
             "demo_trading": False, "strategy": c.get("strategy", ""),
-            "force_entry_enable": bool(c.get("force_entry_enable", False)),
+            "force_entry_enable": bool(c.get("force_entry_enable", False)) and not read_only,
             "exit_pricing": {"price_side": "other", "use_order_book": True, "order_book_top": 1},
             "entry_pricing": {"price_side": "other", "ask_last_balance": 0, "use_order_book": True, "order_book_top": 1,
                               "check_depth_of_market": {"enabled": False, "bids_to_ask_delta": 1}},
@@ -631,12 +641,12 @@ def create_app(bot, *, username: str, password: str, jwt_secret: str | None = No
     def blacklist():
         return _blacklist()
 
-    @app.post(f"{pre}/blacklist", dependencies=[Depends(auth)])
+    @app.post(f"{pre}/blacklist", dependencies=steer)
     async def blacklist_add(request: Request):
         body = await request.json()
         return _blacklist(bot.blacklist_add([str(p) for p in body.get("blacklist", [])]))
 
-    @app.delete(f"{pre}/blacklist", dependencies=[Depends(auth)])
+    @app.delete(f"{pre}/blacklist", dependencies=steer)
     def blacklist_delete(pairs_to_delete: list[str] = Query(default=[])):
         return _blacklist(bot.blacklist_remove(pairs_to_delete))
 
@@ -650,7 +660,7 @@ def create_app(bot, *, username: str, password: str, jwt_secret: str | None = No
     def locks():
         return _locks()
 
-    @app.post(f"{pre}/locks", dependencies=[Depends(auth)])
+    @app.post(f"{pre}/locks", dependencies=steer)
     async def locks_add(request: Request):
         body = await request.json()
         for item in (body if isinstance(body, list) else [body]):
@@ -663,12 +673,12 @@ def create_app(bot, *, username: str, password: str, jwt_secret: str | None = No
             bot.lock_add(str(item.get("pair")), int(until.timestamp() * 1000), item.get("side") or "*", item.get("reason"))
         return _locks()
 
-    @app.delete(f"{pre}/locks/{{lockid}}", dependencies=[Depends(auth)])
+    @app.delete(f"{pre}/locks/{{lockid}}", dependencies=steer)
     def locks_delete(lockid: int):
         bot.lock_delete(lockid=lockid)
         return _locks()
 
-    @app.post(f"{pre}/locks/delete", dependencies=[Depends(auth)])
+    @app.post(f"{pre}/locks/delete", dependencies=steer)
     async def locks_delete_post(request: Request):
         body = await request.json()
         bot.lock_delete(lockid=body.get("lockid"), pair=body.get("pair"))
@@ -752,34 +762,34 @@ def create_app(bot, *, username: str, password: str, jwt_secret: str | None = No
     def _status(text: str) -> dict:
         return {"status": text}
 
-    @app.post(f"{pre}/start", dependencies=[Depends(auth)])
+    @app.post(f"{pre}/start", dependencies=steer)
     def start():
         if bot.state == "running":
             return _status("already running")
         bot.set_state("running")
         return _status("starting trader ...")
 
-    @app.post(f"{pre}/stop", dependencies=[Depends(auth)])
+    @app.post(f"{pre}/stop", dependencies=steer)
     def stop():
         if bot.state == "stopped":
             return _status("already stopped")
         bot.set_state("stopped")
         return _status("stopping trader ...")
 
-    @app.post(f"{pre}/pause", dependencies=[Depends(auth)])
-    @app.post(f"{pre}/stopentry", dependencies=[Depends(auth)])
-    @app.post(f"{pre}/stopbuy", dependencies=[Depends(auth)])
+    @app.post(f"{pre}/pause", dependencies=steer)
+    @app.post(f"{pre}/stopentry", dependencies=steer)
+    @app.post(f"{pre}/stopbuy", dependencies=steer)
     def pause():
         bot.set_state("paused")
         return _status("paused, no more entries will occur from now. Run /start to enable entries.")
 
-    @app.post(f"{pre}/reload_config", dependencies=[Depends(auth)])
+    @app.post(f"{pre}/reload_config", dependencies=steer)
     def reload_config():
         return _status("Reloading config ...")
 
     # FreqUI still calls the legacy names /forcesell and /forcebuy
-    @app.post(f"{pre}/forceexit", dependencies=[Depends(auth)])
-    @app.post(f"{pre}/forcesell", dependencies=[Depends(auth)])
+    @app.post(f"{pre}/forceexit", dependencies=steer)
+    @app.post(f"{pre}/forcesell", dependencies=steer)
     async def forceexit(request: Request):
         body = await request.json()
         tid = body.get("tradeid")
@@ -802,8 +812,8 @@ def create_app(bot, *, username: str, password: str, jwt_secret: str | None = No
             bot.force_exit(i, body.get("ordertype"), float(amount) if amount else None)
         return {"result": f"Created exit order for trade {tid}."}
 
-    @app.post(f"{pre}/forceenter", dependencies=[Depends(auth)])
-    @app.post(f"{pre}/forcebuy", dependencies=[Depends(auth)])
+    @app.post(f"{pre}/forceenter", dependencies=steer)
+    @app.post(f"{pre}/forcebuy", dependencies=steer)
     async def forceenter(request: Request):
         if not bot.config.get("force_entry_enable"):
             raise RPCError("Force_entry not enabled.")
@@ -832,7 +842,7 @@ def create_app(bot, *, username: str, password: str, jwt_secret: str | None = No
             raise RPCError(f"Could not find trade with id {tradeid}.")
         return _clean(shapes.trade(t, extended=True))      # the ledger is already current: nothing to re-read
 
-    @app.delete(f"{pre}/trades/{{tradeid}}/open-order", dependencies=[Depends(auth)])
+    @app.delete(f"{pre}/trades/{{tradeid}}/open-order", dependencies=steer)
     def cancel_open_order(tradeid: int):
         t = bot.ledger.trade(tradeid)
         if t is None or not bot.ledger.open_orders(tradeid):
@@ -840,7 +850,7 @@ def create_app(bot, *, username: str, password: str, jwt_secret: str | None = No
         bot.cancel_open_order(tradeid)
         return _clean(shapes.trade(bot.ledger.trade(tradeid) or t, extended=True))
 
-    @app.delete(f"{pre}/trades/{{tradeid}}", dependencies=[Depends(auth)])
+    @app.delete(f"{pre}/trades/{{tradeid}}", dependencies=steer)
     def delete_trade(tradeid: int):
         t = bot.ledger.trade(tradeid)
         if t is None:

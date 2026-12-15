@@ -64,6 +64,32 @@ run_with_api(node, bridge, username="bot", password="...", port=8080, ui_dir="ui
 books an order you build and submit yourself. Manual orders from the UI are carried out by the
 link's timer; set `link.on_force_enter` / `link.on_force_exit` to size or route them your own way.
 
+## Without an engine link: import a book, serve it read-only
+
+A bot that already keeps its own book (a JSON file, its own database) can be shown without `StrategyLink`: import its
+trades into the ledger and serve the API with `read_only=True`.
+
+```python
+from ftbridge.api import create_app
+
+bridge = Bridge(TradeLedger(), BridgeConfig(bot_name="my-bot", strategy="MyStrategy", timeframe="15m"))
+bridge.register_instrument("BTCUSDT-PERP.BINANCE", "BTC/USDT:USDT")
+for key, t in my_book_oldest_first():                       # again whenever the book changes
+    bridge.import_trade(key, instrument_id="BTCUSDT-PERP.BINANCE",
+                        entries=[(t.open_ms, t.open_price, t.amount)],
+                        exits=[(t.close_ms, t.close_price, t.amount)] if t.closed else [],
+                        enter_tag=t.tag, exit_reason=t.reason, close_profit_abs=t.pnl)
+app = create_app(bridge, username="bot", password="...", read_only=True)
+```
+
+- `import_trade(ext_id, ...)` books a whole trade from its fills (`(ts_ms, price, amount[, fee_cost])`, oldest first)
+  and books it again each time it is called with the same `ext_id`, keeping its trade id. The book's own figures win
+  where it gives them: `open_rate` (e.g. its average entry), `close_profit_abs` and `close_profit` of a closed trade.
+  An instrument has one open trade at a time, so import oldest first.
+- `read_only=True`: every route that would change the bot (start / pause / stop, reload, forced entries and exits,
+  trade deletion, blacklist, locks) answers 403 after the login check; reads, sign-in and `POST pair_candles` work, and
+  `show_config` offers no manual entry.
+
 ## How it works
 
 | Part | Role |

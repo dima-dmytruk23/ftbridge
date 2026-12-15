@@ -131,6 +131,15 @@ class Bridge:
     def set_funding(self, instrument_id: str, total: float) -> None:
         self.ledger.set_funding(instrument_id, total)
 
+    def import_trade(self, ext_id: str, *, instrument_id: str, entries, exits=(), **trade) -> int:
+        """`TradeLedger.import_trade` for an instrument the bridge knows: the pair, the strategy, the fee rate (unless
+        given) and the precisions come from the bridge, as for the engine's own orders."""
+        amount_step, price_step = self._meta.get(instrument_id, (None, None))
+        trade.setdefault("fee_rate", float(self.config["fee"]))
+        return self.ledger.import_trade(ext_id, instrument=instrument_id, pair=self.pair(instrument_id),
+                                        strategy=self.config["strategy"], entries=entries, exits=exits,
+                                        amount_precision=amount_step, price_precision=price_step, **trade)
+
     def price(self, instrument_id: str, price: float) -> None:
         self._prices[self.pair(instrument_id)] = price
 
