@@ -131,3 +131,48 @@ def test_blacklist_locks_and_trade_admin(client, bot):
     client.delete("/api/v1/trades/5", headers=BASIC)                       # open: left to the engine thread
     assert bot.commands.get_nowait() == ("delete_trade", 5)
     assert client.get("/api/v1/trade/99", headers=BASIC).status_code == 404
+
+
+# ------------------------------------------------------------------ read_only
+READS_BY_POST = {"/api/v1/token/login", "/api/v1/token/refresh", "/api/v1/pair_candles", "/api/v1/trades/{tradeid}/reload"}
+
+
+def test_read_only_refuses_every_command():
+    from fastapi.routing import APIRoute
+
+    bot = build()
+    app = create_app(bot, username=USER, password=PWD, jwt_secret="x" * 32, read_only=True)
+    client = TestClient(app)
+    before = (bot.state, bot.blacklist(), bot.locks(), len(bot.ledger.trades()))
+    commands = [(m, r.path) for r in app.routes if isinstance(r, APIRoute)
+                for m in sorted(r.methods - {"GET", "HEAD"}) if r.path not in READS_BY_POST]
+    assert len(commands) == 17          # a new route that changes the bot must be added to `steer` and counted here
+    for method, path in commands:
+        url = path.replace("{tradeid}", "5").replace("{lockid}", "1")
+        body = {"tradeid": "5", "pair": "AAA/USDT:USDT", "blacklist": ["AAA/USDT:USDT"],
+                "until": "2999-01-01T00:00:00Z"} if method == "POST" else None
+        assert client.request(method, url, json=body).status_code == 401, (method, path)       # the login first
+        r = client.request(method, url, headers=BASIC, json=body)
+        assert r.status_code == 403 and "read-only" in r.json()["detail"], (method, path, r.status_code)
+    assert (bot.state, bot.blacklist(), bot.locks(), len(bot.ledger.trades())) == before
+    assert bot.commands.empty()
+
+    assert client.get("/api/v1/show_config", headers=BASIC).json()["force_entry_enable"] is False
+    assert client.get("/api/v1/trades", headers=BASIC).json()["total_trades"] == 4
+    assert client.post("/api/v1/token/login", headers=BASIC).status_code == 200
+    assert client.post("/api/v1/trades/5/reload", headers=BASIC).json()["trade_id"] == 5
+    candles = client.post("/api/v1/pair_candles", headers=BASIC,
+                          json={"pair": "AAA/USDT:USDT", "timeframe": "1h", "columns": []})
+    assert candles.status_code == 200
+
+
+def test_imported_trades_are_served_like_the_engines(client, bot):
+    a = next(iter(PAIRS))
+    tid = bot.import_trade("book-7", instrument_id=a, entries=[(1_000, 12.0, 3)], exits=[(2_000, 12.6, 3)],
+                           enter_tag="from_book", exit_reason="book_exit", close_profit_abs=1.7)
+    t = client.get(f"/api/v1/trade/{tid}", headers=BASIC).json()
+    assert (t["pair"], t["enter_tag"], t["exit_reason"], t["close_profit_abs"]) == ("AAA/USDT:USDT", "from_book",
+                                                                                     "book_exit", 1.7)
+    assert t["fee_open"] == FEE and t["amount_precision"] == 0.01
+    assert [o["ft_order_side"] for o in t["orders"]] == ["buy", "sell"]
+    assert bot.import_trade("book-7", instrument_id=a, entries=[(1_000, 12.0, 3)], exits=[(2_000, 12.6, 3)]) == tid
